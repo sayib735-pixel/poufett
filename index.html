@@ -94,6 +94,7 @@
 
     <div id="scare-backdrop"></div>
     <img id="scare-img" alt="" />
+    <audio id="scare-audio" preload="auto" playsinline></audio>
 
     <a-scene
       embedded
@@ -138,14 +139,16 @@
     </a-scene>
 
     <script>
-      // ===== إعدادات المقلب (من غير صوت) =====
-      const PRANK_IMAGE_SRC = 'scare.png'; // اسم ملف الصورة في الريبو (لو .jpg غيّرها هنا)
+      // ===== إعدادات المقلب (صورة + صوت) =====
+      const PRANK_IMAGE_SRC = 'scare.png'; // متطابقة مع اسم الصورة في الريبو
+      const PRANK_AUDIO_SRC = 'scare.mp4'; // لو رفعته باسمه الأصلي hmoud.mp4 غيّر الاسم هنا
+      const PRANK_AUDIO_VOLUME = 1.0;      // شدة الصوت (1.0 طبيعي، وممكن 1.3 لو واطي)
       const PRANK_DRAWER_KEY = 'd1';       // الدرج اللي فوق ('d1' أو 'd2' لو طلع العكس)
       const PRANK_TRIGGER_OPEN = 1;        // 1 = من أول فتحة، 2 = يتطمن في الأولى ويطلع في التانية
       const PRANK_REPEATABLE = true;       // true = يتكرر كل ما تفتح الدرج تاني، false = مرة واحدة فقط
       const PRANK_DELAY_MS = 220;          // تأخير صغير عشان الدرج يلحق يبدأ يفتح قدامه
       const PRANK_FLY_MS = 300;            // سرعة نطة الصورة من الدرج لوشه (أقل = أسرع)
-      const PRANK_HOLD_MS = 1600;          // مدة بقاء الصورة وهي بتتهز على الشاشة
+      const PRANK_HOLD_MS = 1800;          // متظبطة مع مدة الضحكة (~2 ثانية)
       const PRANK_FADE_MS = 350;           // سرعة اختفاء الصورة بعدها
       // =======================================
 
@@ -181,6 +184,7 @@
       const camBtn = document.getElementById('camBtn');
       const scareBackdrop = document.getElementById('scare-backdrop');
       const scareImg = document.getElementById('scare-img');
+      const scareAudio = document.getElementById('scare-audio');
 
       const sceneEl = document.querySelector('a-scene');
       const markerEl = document.getElementById('myMarker');
@@ -211,7 +215,7 @@
       let scaleIndex = 0;
       let shadowMesh = null;
 
-      // تحميل صورة المقلب مسبقاً عشان تنط من غير تأخير
+      // تحميل صورة المقلب مسبقاً
       let scareImgReady = false;
       let prankActive = false;
       let prankHasPlayed = false;
@@ -220,6 +224,144 @@
       scareImg.addEventListener('load', () => { scareImgReady = true; });
       scareImg.addEventListener('error', () => { scareImgReady = false; });
       scareImg.src = PRANK_IMAGE_SRC;
+
+      // ===== تجهيز وتشغيل الصوت (Web Audio API + <audio> احتياطي) =====
+      const AudioCtxClass = window.AudioContext || window.webkitAudioContext;
+      let audioCtx = null;
+      let rawAudioData = null;
+      let prankAudioBuffer = null;
+      let isDecodingAudio = false;
+      let activeAudioSource = null;
+      let fallbackUnlocked = false;
+      let audioScheduledForThisPrank = false;
+
+      scareAudio.src = PRANK_AUDIO_SRC;
+      scareAudio.load();
+
+      function decodeAudioSafe(ctx, buffer) {
+        return new Promise((resolve, reject) => {
+          const copy = buffer.slice(0);
+          try {
+            const ret = ctx.decodeAudioData(copy, resolve, reject);
+            if (ret && typeof ret.then === 'function') {
+              ret.catch(reject);
+            }
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+
+      function tryDecodeAudio() {
+        if (!audioCtx || !rawAudioData || prankAudioBuffer || isDecodingAudio) return;
+        isDecodingAudio = true;
+        decodeAudioSafe(audioCtx, rawAudioData)
+          .then((decoded) => {
+            prankAudioBuffer = decoded;
+          })
+          .catch((err) => {
+            console.warn('Web Audio decode skipped, using <audio> fallback:', err);
+          })
+          .finally(() => {
+            isDecodingAudio = false;
+          });
+      }
+
+      function ensureAudioReady() {
+        if (!AudioCtxClass) return;
+        if (!audioCtx) {
+          audioCtx = new AudioCtxClass();
+        }
+        if (audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(() => {});
+        }
+        tryDecodeAudio();
+      }
+
+      function unlockFallbackAudio() {
+        if (fallbackUnlocked || prankAudioBuffer) return;
+        fallbackUnlocked = true;
+        scareAudio.muted = true;
+        const p = scareAudio.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            if (!prankActive) {
+              scareAudio.pause();
+              scareAudio.currentTime = 0;
+            }
+            scareAudio.muted = false;
+          }).catch(() => {
+            fallbackUnlocked = false;
+            scareAudio.muted = false;
+          });
+        } else {
+          scareAudio.muted = false;
+        }
+      }
+
+      function stopActiveAudio() {
+        if (activeAudioSource) {
+          try { activeAudioSource.stop(); } catch (e) {}
+          activeAudioSource = null;
+        }
+        try {
+          scareAudio.pause();
+          scareAudio.currentTime = 0;
+        } catch (e) {}
+      }
+
+      function scheduleWebAudio(delayMs) {
+        if (!audioCtx || !prankAudioBuffer) return false;
+        try {
+          if (audioCtx.state === 'suspended') {
+            audioCtx.resume().catch(() => {});
+          }
+          stopActiveAudio();
+          const source = audioCtx.createBufferSource();
+          source.buffer = prankAudioBuffer;
+          const gainNode = audioCtx.createGain();
+          gainNode.gain.value = PRANK_AUDIO_VOLUME;
+          source.connect(gainNode);
+          gainNode.connect(audioCtx.destination);
+
+          const startAt = audioCtx.currentTime + Math.max(0, delayMs) / 1000;
+          source.start(startAt);
+          activeAudioSource = source;
+          source.onended = () => {
+            if (activeAudioSource === source) activeAudioSource = null;
+          };
+          return true;
+        } catch (err) {
+          console.warn('Web Audio schedule failed:', err);
+          return false;
+        }
+      }
+
+      function playFallbackAudio() {
+        try {
+          scareAudio.pause();
+          scareAudio.currentTime = 0;
+          scareAudio.muted = false;
+          scareAudio.volume = Math.min(1, Math.max(0, PRANK_AUDIO_VOLUME));
+          const p = scareAudio.play();
+          if (p && typeof p.catch === 'function') {
+            p.catch((err) => console.warn('Audio play blocked:', err));
+          }
+        } catch (err) {
+          console.warn('Audio fallback error:', err);
+        }
+      }
+
+      if (typeof fetch === 'function') {
+        fetch(PRANK_AUDIO_SRC)
+          .then((res) => (res.ok ? res.arrayBuffer() : null))
+          .then((buf) => {
+            if (!buf) return;
+            rawAudioData = buf;
+            tryDecodeAudio();
+          })
+          .catch((err) => console.warn('Could not preload prank audio:', err));
+      }
 
       const loadedModels = {
         body: false,
@@ -305,12 +447,16 @@
       }
 
       scaleBtn.addEventListener('click', () => {
+        ensureAudioReady();
+        unlockFallbackAudio();
         scaleIndex = (scaleIndex + 1) % SCALE_PRESETS.length;
         applyCurrentScale();
       });
 
       // ===== زر الثبات =====
       stabilizeBtn.addEventListener('click', () => {
+        ensureAudioReady();
+        unlockFallbackAudio();
         extraStable = !extraStable;
         stabilizeBtn.textContent = extraStable ? 'ثبات عالي: مفعّل' : 'ثبات عادي (أسرع)';
         stabilizeBtn.classList.toggle('active', extraStable);
@@ -416,6 +562,8 @@
       }
 
       async function switchCamera() {
+        ensureAudioReady();
+        unlockFallbackAudio();
         await loadCameras();
         if (videoDevices.length <= 1) return;
 
@@ -477,7 +625,7 @@
         return box;
       }
 
-      // ===== حركة خروج الصورة من الدرج إلى الشاشة =====
+      // ===== حركة خروج الصورة + الصوت من الدرج =====
       function getDrawerScreenCenter(drawerEl) {
         const vw = window.innerWidth;
         const vh = window.innerHeight;
@@ -509,6 +657,13 @@
       }
 
       function runScareAnimation(drawerEl) {
+        if (!audioScheduledForThisPrank) {
+          const started = scheduleWebAudio(0);
+          if (!started) {
+            playFallbackAudio();
+          }
+        }
+
         const vw = window.innerWidth;
         const vh = window.innerHeight;
         const start = getDrawerScreenCenter(drawerEl);
@@ -559,6 +714,7 @@
             scareImg.style.opacity = '0';
             scareBackdrop.style.opacity = '0';
             prankActive = false;
+            audioScheduledForThisPrank = false;
             return;
           }
 
@@ -578,6 +734,9 @@
 
         prankHasPlayed = true;
         prankActive = true;
+
+        ensureAudioReady();
+        audioScheduledForThisPrank = scheduleWebAudio(PRANK_DELAY_MS);
         setTimeout(() => runScareAnimation(drawerEl), PRANK_DELAY_MS);
       }
 
@@ -1009,6 +1168,7 @@
       }
 
       window.addEventListener('pointerdown', (e) => {
+        ensureAudioReady();
         if (e.target.closest('#controls')) return;
         downX = e.clientX;
         downY = e.clientY;
@@ -1016,7 +1176,10 @@
 
       window.addEventListener('pointerup', (e) => {
         if (e.target.closest('#controls')) return;
-        if (!isWardrobeInteractive()) return;
+        if (!isWardrobeInteractive()) {
+          unlockFallbackAudio();
+          return;
+        }
         if (e.pointerType === 'mouse' && e.button !== 0) return;
         if (Math.hypot(e.clientX - downX, e.clientY - downY) > 15) return;
 
@@ -1045,16 +1208,19 @@
         ];
         const hits = raycaster.intersectObjects(targets, true);
 
-        if (hits.length > 0) {
-          const hit = findTargetFromObject(hits[0].object);
-          if (!hit) return;
-          if (hit.type === 'lamp') {
-            toggleLamp();
-          } else if (hit.type === 'part') {
-            if (hit.key === 'door1' && !doorPivotsReady.door1) return;
-            if (hit.key === 'door2' && !doorPivotsReady.door2) return;
-            togglePart(hit.part, hit.key);
-          }
+        const hit = hits.length > 0 ? findTargetFromObject(hits[0].object) : null;
+        const isPrankTap = Boolean(hit && hit.type === 'part' && hit.key === PRANK_DRAWER_KEY && !hit.part.isOpen);
+        if (!isPrankTap) {
+          unlockFallbackAudio();
+        }
+
+        if (!hit) return;
+        if (hit.type === 'lamp') {
+          toggleLamp();
+        } else if (hit.type === 'part') {
+          if (hit.key === 'door1' && !doorPivotsReady.door1) return;
+          if (hit.key === 'door2' && !doorPivotsReady.door2) return;
+          togglePart(hit.part, hit.key);
         }
       });
     </script>
