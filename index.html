@@ -71,9 +71,9 @@
       renderer="antialias: true; colorManagement: true;"
       arjs="sourceType: webcam; debugUIEnabled: false;">
 
-      <!-- إضاءة ناعمة عشان الخامات تبان واضحة ومنورة -->
-      <a-light type="ambient" color="#ffffff" intensity="1.1"></a-light>
-      <a-light type="directional" color="#ffffff" intensity="0.9" position="2 4 3"></a-light>
+      <!-- إضاءة متوازنة عشان الخامات تبان واضحة ونور الأباجورة يظهر عليها -->
+      <a-light type="ambient" color="#ffffff" intensity="0.95"></a-light>
+      <a-light type="directional" color="#ffffff" intensity="0.85" position="2 4 3"></a-light>
 
       <a-marker id="myMarker" type="pattern" url="IT.patt"></a-marker>
 
@@ -83,13 +83,23 @@
           <a-entity id="wardrobe-inner">
             <a-entity id="body" gltf-model="body.glb"></a-entity>
 
-            <!-- محور دوران door1 (بيتحسب تلقائياً من حافة المفصلة اليمين الأمامية) -->
+            <!-- الضلفة اليمين -->
             <a-entity id="door1-pivot">
               <a-entity id="door1" gltf-model="door1.glb"></a-entity>
             </a-entity>
 
+            <!-- الضلفة الشمال -->
+            <a-entity id="door2-pivot">
+              <a-entity id="door2" gltf-model="door2.glb"></a-entity>
+            </a-entity>
+
+            <!-- الأدراج -->
             <a-entity id="d1" gltf-model="d1.glb"></a-entity>
             <a-entity id="d2" gltf-model="d2.glb"></a-entity>
+
+            <!-- الأباجورة -->
+            <a-entity id="lamp-base" gltf-model="lamp_base.glb"></a-entity>
+            <a-entity id="lamp-shade" gltf-model="lamp_shade.glb"></a-entity>
           </a-entity>
         </a-entity>
       </a-entity>
@@ -99,15 +109,27 @@
 
     <script>
       // ===== الإعدادات السريعة للتجربة والتعديل =====
-      const DOOR1_HINGE_SIDE = 'right'; // 'right' = المفصلة على الطرف اليمين
-      const DOOR1_ANGLE_DEG = 85;       // 85 لفتح الضلفة لبره قدام يمين (لو فتحت لجوه غيّرها إلى -85)
-      const DRAWER_OPEN_CM = 30;        // مسافة فتح الدرجين بالسنتيمتر
-      const TARGET_WIDTH = 1.5;         // حجم الدولاب نسبةً لعرض الماركر
-      const ANIM_DURATION_MS = 600;     // سرعة حركة الفتح والقفل بالملي ثانية
+      const DOOR1_HINGE_SIDE = 'right'; // الضلفة اليمين
+      const DOOR1_ANGLE_DEG = 85;       // تفتح لبره يمين (لو عكست غيّر الإشارة)
 
-      // مدة بقاء الدولاب ثابت في آخر مكان لو الماركر اختفى مؤقتاً أثناء اللف (5000 = 5 ثوانٍ)
-      const HOLD_HIGH_MS = 5000;        // غيّرها إلى 8000 أو 10000 لو عايز مدة أطول
-      const HOLD_NORMAL_MS = 1500;      // مدة الثبات في وضع المتابعة السريعة
+      const DOOR2_HINGE_SIDE = 'left';  // الضلفة الشمال
+      const DOOR2_ANGLE_DEG = -85;      // تفتح لبره شمال (لو عكست غيّر الإشارة)
+
+      const DRAWER_OPEN_CM = 30;        // مسافة فتح الدرجين بالسنتيمتر
+      const TARGET_WIDTH = 1.5;         // حجم الموديل نسبةً لعرض الماركر
+      const ANIM_DURATION_MS = 600;     // سرعة فتح وقفل الضلف والأدراج
+
+      // إعدادات نور الأباجورة (أصفر دافي)
+      const LAMP_COLOR_HEX = '#ffae42';     // لون الإضاءة الدافية
+      const LAMP_EMISSIVE_INTENSITY = 1.35; // شدة توهّج الشابوه نفسه
+      const LAMP_LIGHT_INTENSITY = 2.8;     // شدة الضوء الساقط على السطح حولها
+      const LAMP_LIGHT_DISTANCE = TARGET_WIDTH * 1.6; // مدى انتشار النور
+      const LAMP_LIGHT_DECAY = 1.5;
+      const LAMP_ANIM_MS = 280;             // سرعة إضاءة وإطفاء الأباجورة
+
+      // مدة بقاء الموديل ثابت لو الماركر اختفى مؤقتاً أثناء اللف (5000 = 5 ثوانٍ)
+      const HOLD_HIGH_MS = 5000;
+      const HOLD_NORMAL_MS = 1500;
       // =============================================
 
       const statusEl = document.getElementById('status');
@@ -123,12 +145,16 @@
       const bodyEl = document.getElementById('body');
       const door1PivotEl = document.getElementById('door1-pivot');
       const door1El = document.getElementById('door1');
+      const door2PivotEl = document.getElementById('door2-pivot');
+      const door2El = document.getElementById('door2');
       const d1El = document.getElementById('d1');
       const d2El = document.getElementById('d2');
+      const lampBaseEl = document.getElementById('lamp-base');
+      const lampShadeEl = document.getElementById('lamp-shade');
 
       let unitFactor = 0.01;
       let isReady = false;
-      let door1PivotReady = false;
+      const doorPivotsReady = { door1: false, door2: false };
       let extraStable = true;
       let isRigShown = false;
       let hasRigPose = false;
@@ -136,7 +162,17 @@
       let lastFrameTime = performance.now();
       let lastCountdownSec = -1;
       let baseScale = 1;
-      const loadedModels = { body: false, door1: false, d1: false, d2: false };
+
+      const loadedModels = {
+        body: false,
+        door1: false,
+        door2: false,
+        d1: false,
+        d2: false,
+        lamp_base: false,
+        lamp_shade: false
+      };
+      const TOTAL_MODELS = Object.keys(loadedModels).length;
 
       function isWardrobeInteractive() {
         return isReady && isRigShown;
@@ -151,22 +187,22 @@
         updateStatus();
       }
 
+      function getHoldMs() {
+        return extraStable ? HOLD_HIGH_MS : HOLD_NORMAL_MS;
+      }
+
       function updateStatus(holdRemainSec) {
         const doneCount = Object.values(loadedModels).filter(Boolean).length;
-        if (doneCount < 4) {
-          statusEl.textContent = `جاري تحميل الموديل (${doneCount}/4)...`;
+        if (doneCount < TOTAL_MODELS) {
+          statusEl.textContent = `جاري تحميل الموديل (${doneCount}/${TOTAL_MODELS})...`;
         } else if (!isRigShown) {
           statusEl.textContent = 'وجّه الكاميرا على ماركر IT';
         } else if (markerEl.object3D.visible) {
-          statusEl.textContent = 'المس الضلفة أو أي درج لفتحه أو قفله';
+          statusEl.textContent = 'المس الضلفة أو الدرج أو الأباجورة';
         } else {
           const sec = typeof holdRemainSec === 'number' ? holdRemainSec : Math.ceil(getHoldMs() / 1000);
           statusEl.textContent = `ثابت مؤقتاً — متبقي ${sec} ث`;
         }
-      }
-
-      function getHoldMs() {
-        return extraStable ? HOLD_HIGH_MS : HOLD_NORMAL_MS;
       }
 
       // ===== زر التبديل بين الثبات العالي والمتابعة السريعة =====
@@ -195,13 +231,11 @@
             markerEl.object3D.getWorldScale(targetScale);
 
             if (!hasRigPose) {
-              // أول ما الماركر يظهر، يلقط مكانه فوراً من غير ما يطير من الصفر
               rigEl.object3D.position.copy(targetPos);
               rigEl.object3D.quaternion.copy(targetQuat);
               rigEl.object3D.scale.copy(targetScale);
               hasRigPose = true;
             } else {
-              // إعدادات منع الرعشة (Dead-Zone + Adaptive Smoothing)
               const deadPos = extraStable ? 0.03 : 0.01;
               const deadAngle = THREE.MathUtils.degToRad(extraStable ? 1.8 : 0.7);
               const baseSpeed = extraStable ? 7.0 : 16.0;
@@ -227,7 +261,6 @@
             const elapsed = now - lastSeenTime;
             const holdMs = getHoldMs();
             if (elapsed < holdMs) {
-              // إبقاء الموديل ظاهر وثابت في آخر مكان لحد ما المهلة تخلص
               setRigVisible(true);
               const remainSec = Math.max(1, Math.ceil((holdMs - elapsed) / 1000));
               if (remainSec !== lastCountdownSec) {
@@ -248,7 +281,7 @@
 
       requestAnimationFrame(updateTracking);
 
-      // ===== ميزة تغيير الكاميرا بين كاميرات الموبايل (نفس النسخة الشغالة) =====
+      // ===== ميزة تغيير الكاميرا بين كاميرات الموبايل =====
       let videoDevices = [];
       let currentDeviceIndex = 0;
 
@@ -314,7 +347,7 @@
       camBtn.addEventListener('click', switchCamera);
       window.addEventListener('arjs-video-loaded', loadCameras);
 
-      // ===== حساب المصفوفة المحلية والحجم ومحور المفصلة تلقائياً =====
+      // ===== حساب المصفوفة المحلية والحجم ومحاور المفصلات تلقائياً =====
       function getRelativeMatrix(obj, ancestor) {
         const m = new THREE.Matrix4();
         let cur = obj;
@@ -340,32 +373,31 @@
         return box;
       }
 
-      // حساب مكان المفصلة تلقائياً من حافة الضلفة نفسها مع تجاهل بروز المقبض
-      function setupDoorPivot() {
-        const doorMesh = door1El.getObject3D('mesh');
-        if (!doorMesh) return;
+      function setupDoorPivot(doorEl, pivotEl, hingeSide) {
+        const doorMesh = doorEl.getObject3D('mesh');
+        if (!doorMesh) return false;
 
-        door1PivotEl.object3D.position.set(0, 0, 0);
-        door1PivotEl.object3D.rotation.set(0, 0, 0);
-        door1El.object3D.position.set(0, 0, 0);
+        pivotEl.object3D.position.set(0, 0, 0);
+        pivotEl.object3D.rotation.set(0, 0, 0);
+        doorEl.object3D.position.set(0, 0, 0);
 
-        const doorBox = computeLocalBox(door1El.object3D);
-        if (doorBox.isEmpty()) return;
+        const doorBox = computeLocalBox(doorEl.object3D);
+        if (doorBox.isEmpty()) return false;
 
         const doorSize = new THREE.Vector3();
         doorBox.getSize(doorSize);
 
-        const px = DOOR1_HINGE_SIDE === 'right' ? doorBox.max.x : doorBox.min.x;
+        const px = hingeSide === 'right' ? doorBox.max.x : doorBox.min.x;
         const py = doorBox.min.y;
 
         const edgeTolerance = Math.max(doorSize.x * 0.05, 0.001);
         let hingeMaxZ = -Infinity;
         const v = new THREE.Vector3();
 
-        door1El.object3D.traverse((obj) => {
+        doorEl.object3D.traverse((obj) => {
           if (obj.isMesh && obj.geometry && obj.geometry.attributes && obj.geometry.attributes.position) {
             const posAttr = obj.geometry.attributes.position;
-            const relMat = getRelativeMatrix(obj, door1El.object3D);
+            const relMat = getRelativeMatrix(obj, doorEl.object3D);
             for (let i = 0; i < posAttr.count; i++) {
               v.fromBufferAttribute(posAttr, i).applyMatrix4(relMat);
               if (Math.abs(v.x - px) <= edgeTolerance && v.z > hingeMaxZ) {
@@ -377,9 +409,9 @@
 
         const pz = Number.isFinite(hingeMaxZ) ? hingeMaxZ : doorBox.max.z;
 
-        door1PivotEl.object3D.position.set(px, py, pz);
-        door1El.object3D.position.set(-px, -py, -pz);
-        door1PivotReady = true;
+        pivotEl.object3D.position.set(px, py, pz);
+        doorEl.object3D.position.set(-px, -py, -pz);
+        return true;
       }
 
       function setupGeometryAndScale() {
@@ -394,14 +426,11 @@
         box.getSize(size);
         box.getCenter(center);
 
-        // كشف تلقائي: بالمتر (~1.65) ولا بالسنتيمتر الخام (~165)
         const maxDim = Math.max(size.x, size.y, size.z);
         unitFactor = maxDim > 10 ? 1 : 0.01;
 
-        // توسيط أسفل الدولاب فوق نقطة الماركر
         innerWrapper.object3D.position.set(-center.x, -box.min.y, -center.z);
 
-        // ضبط الحجم المناسب فوق الماركر
         const widthRef = size.x > 0.0001 ? size.x : maxDim;
         baseScale = TARGET_WIDTH / widthRef;
         scaleWrapper.object3D.scale.set(baseScale, baseScale, baseScale);
@@ -413,7 +442,124 @@
         updateStatus();
       }
 
-      // ===== حركة الضلفة والأدراج =====
+      // ===== إعداد إضاءة وتوهّج الأباجورة (تشتغل وتطفي تدريجياً) =====
+      const warmLampColor = new THREE.Color(LAMP_COLOR_HEX);
+      if (typeof warmLampColor.convertSRGBToLinear === 'function') {
+        warmLampColor.convertSRGBToLinear();
+      }
+
+      const lampState = {
+        isOn: false,
+        current: 0,
+        rafId: null,
+        materials: [],
+        light: null
+      };
+
+      function applyLampLevel(level) {
+        lampState.materials.forEach((entry) => {
+          if (entry.mode === 'emissive') {
+            entry.mat.emissive.copy(entry.origEmissive).lerp(warmLampColor, level);
+            entry.mat.emissiveIntensity =
+              entry.origIntensity + (LAMP_EMISSIVE_INTENSITY - entry.origIntensity) * level;
+          } else {
+            entry.mat.color.copy(entry.origColor).lerp(warmLampColor, level * 0.7);
+          }
+        });
+        if (lampState.light) {
+          lampState.light.intensity = LAMP_LIGHT_INTENSITY * level;
+        }
+      }
+
+      function setupLampShade() {
+        const shadeMesh = lampShadeEl.getObject3D('mesh');
+        if (!shadeMesh) return;
+
+        if (lampState.light && lampState.light.parent) {
+          lampState.light.parent.remove(lampState.light);
+          lampState.light = null;
+        }
+
+        lampState.materials = [];
+        const seenMats = new Set();
+
+        lampShadeEl.object3D.traverse((obj) => {
+          if (!obj.isMesh || !obj.material) return;
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          mats.forEach((mat) => {
+            if (!mat || seenMats.has(mat)) return;
+            seenMats.add(mat);
+            mat.side = THREE.DoubleSide;
+            mat.needsUpdate = true;
+
+            if (mat.emissive && typeof mat.emissive.copy === 'function') {
+              lampState.materials.push({
+                mat,
+                mode: 'emissive',
+                origEmissive: mat.emissive.clone(),
+                origIntensity: typeof mat.emissiveIntensity === 'number' ? mat.emissiveIntensity : 1
+              });
+            } else if (mat.color && typeof mat.color.copy === 'function') {
+              lampState.materials.push({
+                mat,
+                mode: 'color',
+                origColor: mat.color.clone()
+              });
+            }
+          });
+        });
+
+        const shadeBox = computeLocalBox(lampShadeEl.object3D);
+        if (!shadeBox.isEmpty()) {
+          const shadeCenter = new THREE.Vector3();
+          const shadeSize = new THREE.Vector3();
+          shadeBox.getCenter(shadeCenter);
+          shadeBox.getSize(shadeSize);
+
+          const pointLight = new THREE.PointLight(
+            warmLampColor,
+            0,
+            LAMP_LIGHT_DISTANCE,
+            LAMP_LIGHT_DECAY
+          );
+          pointLight.position.set(
+            shadeCenter.x,
+            shadeCenter.y - shadeSize.y * 0.1,
+            shadeCenter.z
+          );
+          innerWrapper.object3D.add(pointLight);
+          lampState.light = pointLight;
+        }
+
+        applyLampLevel(lampState.current);
+      }
+
+      function easeInOutQuad(t) {
+        return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      }
+
+      function toggleLamp() {
+        if (lampState.rafId) cancelAnimationFrame(lampState.rafId);
+        lampState.isOn = !lampState.isOn;
+
+        const startVal = lampState.current;
+        const targetVal = lampState.isOn ? 1 : 0;
+        const startTime = performance.now();
+
+        function step(now) {
+          const progress = Math.min((now - startTime) / LAMP_ANIM_MS, 1);
+          lampState.current = startVal + (targetVal - startVal) * easeInOutQuad(progress);
+          applyLampLevel(lampState.current);
+          if (progress < 1) {
+            lampState.rafId = requestAnimationFrame(step);
+          } else {
+            lampState.rafId = null;
+          }
+        }
+        lampState.rafId = requestAnimationFrame(step);
+      }
+
+      // ===== حركة الضلفتين والأدراج =====
       const parts = {
         door1: {
           el: door1El,
@@ -422,6 +568,14 @@
           openValue: THREE.MathUtils.degToRad(DOOR1_ANGLE_DEG),
           rafId: null,
           apply: (val) => { door1PivotEl.object3D.rotation.y = val; }
+        },
+        door2: {
+          el: door2El,
+          isOpen: false,
+          current: 0,
+          openValue: THREE.MathUtils.degToRad(DOOR2_ANGLE_DEG),
+          rafId: null,
+          apply: (val) => { door2PivotEl.object3D.rotation.y = val; }
         },
         d1: {
           el: d1El,
@@ -440,10 +594,6 @@
           apply: (val) => { d2El.object3D.position.z = val; }
         }
       };
-
-      function easeInOutQuad(t) {
-        return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-      }
 
       function togglePart(part) {
         if (part.rafId) cancelAnimationFrame(part.rafId);
@@ -473,13 +623,24 @@
       });
       door1El.addEventListener('model-loaded', () => {
         loadedModels.door1 = true;
-        setupDoorPivot();
+        doorPivotsReady.door1 = setupDoorPivot(door1El, door1PivotEl, DOOR1_HINGE_SIDE);
+        updateStatus();
+      });
+      door2El.addEventListener('model-loaded', () => {
+        loadedModels.door2 = true;
+        doorPivotsReady.door2 = setupDoorPivot(door2El, door2PivotEl, DOOR2_HINGE_SIDE);
         updateStatus();
       });
       d1El.addEventListener('model-loaded', () => { loadedModels.d1 = true; updateStatus(); });
       d2El.addEventListener('model-loaded', () => { loadedModels.d2 = true; updateStatus(); });
+      lampBaseEl.addEventListener('model-loaded', () => { loadedModels.lamp_base = true; updateStatus(); });
+      lampShadeEl.addEventListener('model-loaded', () => {
+        loadedModels.lamp_shade = true;
+        setupLampShade();
+        updateStatus();
+      });
 
-      [bodyEl, door1El, d1El, d2El].forEach((el) => {
+      [bodyEl, door1El, door2El, d1El, d2El, lampBaseEl, lampShadeEl].forEach((el) => {
         el.addEventListener('model-error', () => {
           statusEl.textContent = `مشكلة في تحميل ${el.getAttribute('gltf-model')}`;
         });
@@ -488,18 +649,20 @@
       markerEl.addEventListener('markerFound', () => updateStatus());
       markerEl.addEventListener('markerLost', () => updateStatus());
 
-      // ===== اللمس المباشر على الضلفة والأدراج =====
+      // ===== اللمس المباشر على الضلف والأدراج والأباجورة =====
       const raycaster = new THREE.Raycaster();
       const pointer = new THREE.Vector2();
       let downX = 0;
       let downY = 0;
 
-      function findPartFromObject(obj) {
+      function findTargetFromObject(obj) {
         let cur = obj;
         while (cur) {
-          if (cur === door1El.object3D) return parts.door1;
-          if (cur === d1El.object3D) return parts.d1;
-          if (cur === d2El.object3D) return parts.d2;
+          if (cur === door1El.object3D) return { type: 'part', part: parts.door1, key: 'door1' };
+          if (cur === door2El.object3D) return { type: 'part', part: parts.door2, key: 'door2' };
+          if (cur === d1El.object3D) return { type: 'part', part: parts.d1, key: 'd1' };
+          if (cur === d2El.object3D) return { type: 'part', part: parts.d2, key: 'd2' };
+          if (cur === lampBaseEl.object3D || cur === lampShadeEl.object3D) return { type: 'lamp' };
           cur = cur.parent;
         }
         return null;
@@ -531,13 +694,26 @@
         }
         raycaster.setFromCamera(pointer, camera);
 
-        const targets = [bodyEl.object3D, door1El.object3D, d1El.object3D, d2El.object3D];
+        const targets = [
+          bodyEl.object3D,
+          door1El.object3D,
+          door2El.object3D,
+          d1El.object3D,
+          d2El.object3D,
+          lampBaseEl.object3D,
+          lampShadeEl.object3D
+        ];
         const hits = raycaster.intersectObjects(targets, true);
 
         if (hits.length > 0) {
-          const hitPart = findPartFromObject(hits[0].object);
-          if (hitPart && (hitPart !== parts.door1 || door1PivotReady)) {
-            togglePart(hitPart);
+          const hit = findTargetFromObject(hits[0].object);
+          if (!hit) return;
+          if (hit.type === 'lamp') {
+            toggleLamp();
+          } else if (hit.type === 'part') {
+            if (hit.key === 'door1' && !doorPivotsReady.door1) return;
+            if (hit.key === 'door2' && !doorPivotsReady.door2) return;
+            togglePart(hit.part);
           }
         }
       });
