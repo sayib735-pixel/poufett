@@ -61,7 +61,7 @@
     <div id="status">جاري تحميل الموديل...</div>
 
     <div id="controls">
-      <button id="lockBtn" class="ar-btn" disabled>تثبيت الموديل</button>
+      <button id="stabilizeBtn" class="ar-btn active">ثبات عالي: مفعّل</button>
       <button id="camBtn" class="ar-btn">تغيير الكاميرا</button>
     </div>
 
@@ -77,18 +77,20 @@
 
       <a-marker id="myMarker" type="pattern" url="IT.patt"></a-marker>
 
-      <!-- الموديل هنا عشان نقدر ننقله بين الماركر والثبات في المكان -->
-      <a-entity id="wardrobe-scale" visible="false">
-        <a-entity id="wardrobe-inner">
-          <a-entity id="body" gltf-model="body.glb"></a-entity>
+      <!-- حاوية تتبع الماركر بنعومة، مع مهلة ثبات لو الماركر اختفى لحظة أثناء اللف -->
+      <a-entity id="wardrobe-rig" visible="false">
+        <a-entity id="wardrobe-scale">
+          <a-entity id="wardrobe-inner">
+            <a-entity id="body" gltf-model="body.glb"></a-entity>
 
-          <!-- محور دوران door1 (بيتظبط من إحداثيات Rhino تحت) -->
-          <a-entity id="door1-pivot">
-            <a-entity id="door1" gltf-model="door1.glb"></a-entity>
+            <!-- محور دوران door1 (بيتحسب تلقائياً من حافة المفصلة اليمين الأمامية) -->
+            <a-entity id="door1-pivot">
+              <a-entity id="door1" gltf-model="door1.glb"></a-entity>
+            </a-entity>
+
+            <a-entity id="d1" gltf-model="d1.glb"></a-entity>
+            <a-entity id="d2" gltf-model="d2.glb"></a-entity>
           </a-entity>
-
-          <a-entity id="d1" gltf-model="d1.glb"></a-entity>
-          <a-entity id="d2" gltf-model="d2.glb"></a-entity>
         </a-entity>
       </a-entity>
 
@@ -97,19 +99,24 @@
 
     <script>
       // ===== الإعدادات السريعة للتجربة والتعديل =====
-      const HINGE_RHINO_CM = { x: -33.7, y: 301.0, z: 16.3 }; // إحداثيات EvaluatePt لـ door1
-      const DOOR1_ANGLE_DEG = 85;    // لو الضلفة فتحت لجوه بدل لبره غيّرها إلى -85
-      const DRAWER_OPEN_CM = 30;     // مسافة فتح الدرجين بالسنتيمتر (لو فتحوا لورا خليها -30)
-      const TARGET_WIDTH = 1.5;      // حجم الدولاب نسبةً لعرض الماركر (كبره أو صغره من هنا)
-      const ANIM_DURATION_MS = 600;  // سرعة الحركة بالملي ثانية (600 = 0.6 ثانية)
+      const DOOR1_HINGE_SIDE = 'right'; // 'right' = المفصلة على الطرف اليمين
+      const DOOR1_ANGLE_DEG = 85;       // 85 لفتح الضلفة لبره قدام يمين (لو فتحت لجوه غيّرها إلى -85)
+      const DRAWER_OPEN_CM = 30;        // مسافة فتح الدرجين بالسنتيمتر
+      const TARGET_WIDTH = 1.5;         // حجم الدولاب نسبةً لعرض الماركر
+      const ANIM_DURATION_MS = 600;     // سرعة حركة الفتح والقفل بالملي ثانية
+
+      // مدة بقاء الدولاب ثابت في آخر مكان لو الماركر اختفى مؤقتاً أثناء اللف (5000 = 5 ثوانٍ)
+      const HOLD_HIGH_MS = 5000;        // غيّرها إلى 8000 أو 10000 لو عايز مدة أطول
+      const HOLD_NORMAL_MS = 1500;      // مدة الثبات في وضع المتابعة السريعة
       // =============================================
 
       const statusEl = document.getElementById('status');
-      const lockBtn = document.getElementById('lockBtn');
+      const stabilizeBtn = document.getElementById('stabilizeBtn');
       const camBtn = document.getElementById('camBtn');
 
       const sceneEl = document.querySelector('a-scene');
       const markerEl = document.getElementById('myMarker');
+      const rigEl = document.getElementById('wardrobe-rig');
       const scaleWrapper = document.getElementById('wardrobe-scale');
       const innerWrapper = document.getElementById('wardrobe-inner');
 
@@ -121,76 +128,127 @@
 
       let unitFactor = 0.01;
       let isReady = false;
-      let isLocked = false;
+      let door1PivotReady = false;
+      let extraStable = true;
+      let isRigShown = false;
+      let hasRigPose = false;
+      let lastSeenTime = 0;
+      let lastFrameTime = performance.now();
+      let lastCountdownSec = -1;
       let baseScale = 1;
       const loadedModels = { body: false, door1: false, d1: false, d2: false };
 
-      // ربط الموديل داخل الماركر مبدئياً عند البداية
-      markerEl.object3D.add(scaleWrapper.object3D);
-
       function isWardrobeInteractive() {
-        return isReady && (isLocked || markerEl.object3D.visible);
+        return isReady && isRigShown;
       }
 
-      function updateStatus() {
-        const doneCount = Object.values(loadedModels).filter(Boolean).length;
-        if (doneCount < 4) {
-          statusEl.textContent = `جاري تحميل الموديل (${doneCount}/4)...`;
-        } else if (isLocked) {
-          statusEl.textContent = 'الموديل مثبّت — المس الضلفة أو أي درج لفتحه';
-        } else if (!markerEl.object3D.visible) {
-          statusEl.textContent = 'وجّه الكاميرا على ماركر IT';
-        } else {
-          statusEl.textContent = 'المس الضلفة/الدرج أو اضغط «تثبيت الموديل»';
-        }
-
-        lockBtn.disabled = !(isReady && (markerEl.object3D.visible || isLocked));
-      }
-
-      // ===== ميزة تثبيت الموديل حتى لو الماركر اختفى =====
-      function toggleLock() {
-        if (!isReady) return;
-
-        if (!isLocked) {
-          // لازم الماركر يكون ظاهر عشان ناخد آخر مكان صح
-          if (!markerEl.object3D.visible) return;
-
-          // حساب المكان والدوران والحجم العالمي للموديل فوق الماركر
-          sceneEl.object3D.updateMatrixWorld(true);
-          const worldPos = new THREE.Vector3();
-          const worldQuat = new THREE.Quaternion();
-          const worldScale = new THREE.Vector3();
-          scaleWrapper.object3D.getWorldPosition(worldPos);
-          scaleWrapper.object3D.getWorldQuaternion(worldQuat);
-          scaleWrapper.object3D.getWorldScale(worldScale);
-
-          // نقل الموديل إلى المشهد الرئيسي بنفس مكانه بالظبط
-          sceneEl.object3D.add(scaleWrapper.object3D);
-          scaleWrapper.object3D.position.copy(worldPos);
-          scaleWrapper.object3D.quaternion.copy(worldQuat);
-          scaleWrapper.object3D.scale.copy(worldScale);
-          scaleWrapper.object3D.visible = true;
-
-          isLocked = true;
-          lockBtn.textContent = 'فك التثبيت';
-          lockBtn.classList.add('active');
-        } else {
-          // إرجاع الموديل داخل الماركر تاني عشان يتبعه
-          markerEl.object3D.add(scaleWrapper.object3D);
-          scaleWrapper.object3D.position.set(0, 0, 0);
-          scaleWrapper.object3D.quaternion.identity();
-          scaleWrapper.object3D.scale.set(baseScale, baseScale, baseScale);
-
-          isLocked = false;
-          lockBtn.textContent = 'تثبيت الموديل';
-          lockBtn.classList.remove('active');
-        }
+      function setRigVisible(show) {
+        if (isRigShown === show) return;
+        isRigShown = show;
+        rigEl.object3D.visible = show;
+        rigEl.setAttribute('visible', show ? 'true' : 'false');
+        lastCountdownSec = -1;
         updateStatus();
       }
 
-      lockBtn.addEventListener('click', toggleLock);
+      function updateStatus(holdRemainSec) {
+        const doneCount = Object.values(loadedModels).filter(Boolean).length;
+        if (doneCount < 4) {
+          statusEl.textContent = `جاري تحميل الموديل (${doneCount}/4)...`;
+        } else if (!isRigShown) {
+          statusEl.textContent = 'وجّه الكاميرا على ماركر IT';
+        } else if (markerEl.object3D.visible) {
+          statusEl.textContent = 'المس الضلفة أو أي درج لفتحه أو قفله';
+        } else {
+          const sec = typeof holdRemainSec === 'number' ? holdRemainSec : Math.ceil(getHoldMs() / 1000);
+          statusEl.textContent = `ثابت مؤقتاً — متبقي ${sec} ث`;
+        }
+      }
 
-      // ===== ميزة تغيير الكاميرا بين كاميرات الموبايل =====
+      function getHoldMs() {
+        return extraStable ? HOLD_HIGH_MS : HOLD_NORMAL_MS;
+      }
+
+      // ===== زر التبديل بين الثبات العالي والمتابعة السريعة =====
+      stabilizeBtn.addEventListener('click', () => {
+        extraStable = !extraStable;
+        stabilizeBtn.textContent = extraStable ? 'ثبات عالي: مفعّل' : 'ثبات عادي (أسرع)';
+        stabilizeBtn.classList.toggle('active', extraStable);
+        updateStatus();
+      });
+
+      // ===== حلقة التتبع المنعّم فوق الماركر + مهلة الاختفاء =====
+      const targetPos = new THREE.Vector3();
+      const targetQuat = new THREE.Quaternion();
+      const targetScale = new THREE.Vector3();
+
+      function updateTracking() {
+        const now = performance.now();
+        const dt = Math.min(Math.max((now - lastFrameTime) / 1000, 0.001), 0.1);
+        lastFrameTime = now;
+
+        if (isReady) {
+          if (markerEl.object3D.visible) {
+            markerEl.object3D.updateMatrixWorld(true);
+            markerEl.object3D.getWorldPosition(targetPos);
+            markerEl.object3D.getWorldQuaternion(targetQuat);
+            markerEl.object3D.getWorldScale(targetScale);
+
+            if (!hasRigPose) {
+              // أول ما الماركر يظهر، يلقط مكانه فوراً من غير ما يطير من الصفر
+              rigEl.object3D.position.copy(targetPos);
+              rigEl.object3D.quaternion.copy(targetQuat);
+              rigEl.object3D.scale.copy(targetScale);
+              hasRigPose = true;
+            } else {
+              // إعدادات منع الرعشة (Dead-Zone + Adaptive Smoothing)
+              const deadPos = extraStable ? 0.03 : 0.01;
+              const deadAngle = THREE.MathUtils.degToRad(extraStable ? 1.8 : 0.7);
+              const baseSpeed = extraStable ? 7.0 : 16.0;
+
+              const posDiff = rigEl.object3D.position.distanceTo(targetPos);
+              const angleDiff = rigEl.object3D.quaternion.angleTo(targetQuat);
+
+              if (posDiff > deadPos) {
+                const pSpeed = posDiff > 0.6 ? baseSpeed * 1.8 : baseSpeed;
+                rigEl.object3D.position.lerp(targetPos, 1 - Math.exp(-pSpeed * dt));
+              }
+              if (angleDiff > deadAngle) {
+                const aSpeed = angleDiff > 0.35 ? baseSpeed * 1.8 : baseSpeed;
+                rigEl.object3D.quaternion.slerp(targetQuat, 1 - Math.exp(-aSpeed * dt));
+              }
+              rigEl.object3D.scale.lerp(targetScale, 1 - Math.exp(-baseSpeed * dt));
+            }
+
+            lastSeenTime = now;
+            lastCountdownSec = -1;
+            setRigVisible(true);
+          } else if (hasRigPose) {
+            const elapsed = now - lastSeenTime;
+            const holdMs = getHoldMs();
+            if (elapsed < holdMs) {
+              // إبقاء الموديل ظاهر وثابت في آخر مكان لحد ما المهلة تخلص
+              setRigVisible(true);
+              const remainSec = Math.max(1, Math.ceil((holdMs - elapsed) / 1000));
+              if (remainSec !== lastCountdownSec) {
+                lastCountdownSec = remainSec;
+                updateStatus(remainSec);
+              }
+            } else {
+              hasRigPose = false;
+              setRigVisible(false);
+            }
+          } else {
+            setRigVisible(false);
+          }
+        }
+
+        requestAnimationFrame(updateTracking);
+      }
+
+      requestAnimationFrame(updateTracking);
+
+      // ===== ميزة تغيير الكاميرا بين كاميرات الموبايل (نفس النسخة الشغالة) =====
       let videoDevices = [];
       let currentDeviceIndex = 0;
 
@@ -245,18 +303,18 @@
           arVideo.srcObject = newStream;
           await arVideo.play();
           statusEl.textContent = `تم التحويل إلى كاميرا ${currentDeviceIndex + 1}/${videoDevices.length}`;
-          setTimeout(updateStatus, 1800);
+          setTimeout(() => updateStatus(), 1800);
         } catch (err) {
           console.error('Failed to switch camera:', err);
           statusEl.textContent = 'تعذر تغيير الكاميرا';
-          setTimeout(updateStatus, 1800);
+          setTimeout(() => updateStatus(), 1800);
         }
       }
 
       camBtn.addEventListener('click', switchCamera);
       window.addEventListener('arjs-video-loaded', loadCameras);
 
-      // ===== حساب المصفوفة المحلية والحجم =====
+      // ===== حساب المصفوفة المحلية والحجم ومحور المفصلة تلقائياً =====
       function getRelativeMatrix(obj, ancestor) {
         const m = new THREE.Matrix4();
         let cur = obj;
@@ -282,6 +340,48 @@
         return box;
       }
 
+      // حساب مكان المفصلة تلقائياً من حافة الضلفة نفسها مع تجاهل بروز المقبض
+      function setupDoorPivot() {
+        const doorMesh = door1El.getObject3D('mesh');
+        if (!doorMesh) return;
+
+        door1PivotEl.object3D.position.set(0, 0, 0);
+        door1PivotEl.object3D.rotation.set(0, 0, 0);
+        door1El.object3D.position.set(0, 0, 0);
+
+        const doorBox = computeLocalBox(door1El.object3D);
+        if (doorBox.isEmpty()) return;
+
+        const doorSize = new THREE.Vector3();
+        doorBox.getSize(doorSize);
+
+        const px = DOOR1_HINGE_SIDE === 'right' ? doorBox.max.x : doorBox.min.x;
+        const py = doorBox.min.y;
+
+        const edgeTolerance = Math.max(doorSize.x * 0.05, 0.001);
+        let hingeMaxZ = -Infinity;
+        const v = new THREE.Vector3();
+
+        door1El.object3D.traverse((obj) => {
+          if (obj.isMesh && obj.geometry && obj.geometry.attributes && obj.geometry.attributes.position) {
+            const posAttr = obj.geometry.attributes.position;
+            const relMat = getRelativeMatrix(obj, door1El.object3D);
+            for (let i = 0; i < posAttr.count; i++) {
+              v.fromBufferAttribute(posAttr, i).applyMatrix4(relMat);
+              if (Math.abs(v.x - px) <= edgeTolerance && v.z > hingeMaxZ) {
+                hingeMaxZ = v.z;
+              }
+            }
+          }
+        });
+
+        const pz = Number.isFinite(hingeMaxZ) ? hingeMaxZ : doorBox.max.z;
+
+        door1PivotEl.object3D.position.set(px, py, pz);
+        door1El.object3D.position.set(-px, -py, -pz);
+        door1PivotReady = true;
+      }
+
       function setupGeometryAndScale() {
         const bodyMesh = bodyEl.getObject3D('mesh');
         if (!bodyMesh) return;
@@ -298,22 +398,13 @@
         const maxDim = Math.max(size.x, size.y, size.z);
         unitFactor = maxDim > 10 ? 1 : 0.01;
 
-        // تحويل إحداثيات المفصلة من Rhino (Z-up) إلى glTF (Y-up)
-        const px = HINGE_RHINO_CM.x * unitFactor;
-        const py = HINGE_RHINO_CM.z * unitFactor;
-        const pz = -HINGE_RHINO_CM.y * unitFactor;
-
-        door1PivotEl.object3D.position.set(px, py, pz);
-        door1El.object3D.position.set(-px, -py, -pz);
-
-        // توسيط أسفل الدولاب فوق (0,0,0) بتاعت الماركر
+        // توسيط أسفل الدولاب فوق نقطة الماركر
         innerWrapper.object3D.position.set(-center.x, -box.min.y, -center.z);
 
         // ضبط الحجم المناسب فوق الماركر
         const widthRef = size.x > 0.0001 ? size.x : maxDim;
         baseScale = TARGET_WIDTH / widthRef;
         scaleWrapper.object3D.scale.set(baseScale, baseScale, baseScale);
-        scaleWrapper.setAttribute('visible', 'true');
 
         parts.d1.openValue = DRAWER_OPEN_CM * unitFactor;
         parts.d2.openValue = DRAWER_OPEN_CM * unitFactor;
@@ -322,7 +413,7 @@
         updateStatus();
       }
 
-      // حالات الحركة لكل جزء
+      // ===== حركة الضلفة والأدراج =====
       const parts = {
         door1: {
           el: door1El,
@@ -380,7 +471,11 @@
         loadedModels.body = true;
         setupGeometryAndScale();
       });
-      door1El.addEventListener('model-loaded', () => { loadedModels.door1 = true; updateStatus(); });
+      door1El.addEventListener('model-loaded', () => {
+        loadedModels.door1 = true;
+        setupDoorPivot();
+        updateStatus();
+      });
       d1El.addEventListener('model-loaded', () => { loadedModels.d1 = true; updateStatus(); });
       d2El.addEventListener('model-loaded', () => { loadedModels.d2 = true; updateStatus(); });
 
@@ -390,10 +485,10 @@
         });
       });
 
-      markerEl.addEventListener('markerFound', updateStatus);
-      markerEl.addEventListener('markerLost', updateStatus);
+      markerEl.addEventListener('markerFound', () => updateStatus());
+      markerEl.addEventListener('markerLost', () => updateStatus());
 
-      // اللمس المباشر بـ Three.js Raycaster (أدق على الموبايل وفي الوضع الرأسي)
+      // ===== اللمس المباشر على الضلفة والأدراج =====
       const raycaster = new THREE.Raycaster();
       const pointer = new THREE.Vector2();
       let downX = 0;
@@ -419,7 +514,7 @@
       window.addEventListener('pointerup', (e) => {
         if (e.target.closest('#controls')) return;
         if (!isWardrobeInteractive()) return;
-        if (e.button && e.button !== 0) return;
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
         if (Math.hypot(e.clientX - downX, e.clientY - downY) > 15) return;
 
         const canvas = sceneEl.canvas;
@@ -441,7 +536,9 @@
 
         if (hits.length > 0) {
           const hitPart = findPartFromObject(hits[0].object);
-          if (hitPart) togglePart(hitPart);
+          if (hitPart && (hitPart !== parts.door1 || door1PivotReady)) {
+            togglePart(hitPart);
+          }
         }
       });
     </script>
