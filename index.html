@@ -31,17 +31,20 @@
         transform: translateX(-50%);
         z-index: 9999;
         display: flex;
-        gap: 10px;
+        gap: 7px;
         direction: rtl;
+        max-width: calc(100vw - 16px);
+        box-sizing: border-box;
+        justify-content: center;
       }
       .ar-btn {
         background: rgba(0, 0, 0, 0.72);
         color: #fff;
         border: 1px solid rgba(255, 255, 255, 0.35);
         border-radius: 24px;
-        padding: 10px 16px;
+        padding: 9px 12px;
         font-family: sans-serif;
-        font-size: 13px;
+        font-size: 12px;
         font-weight: bold;
         cursor: pointer;
         white-space: nowrap;
@@ -62,6 +65,7 @@
 
     <div id="controls">
       <button id="stabilizeBtn" class="ar-btn active">ثبات عالي: مفعّل</button>
+      <button id="scaleBtn" class="ar-btn">الحجم: 1x</button>
       <button id="camBtn" class="ar-btn">تغيير الكاميرا</button>
     </div>
 
@@ -116,16 +120,21 @@
       const DOOR2_ANGLE_DEG = -85;      // تفتح لبره شمال (لو عكست غيّر الإشارة)
 
       const DRAWER_OPEN_CM = 30;        // مسافة فتح الدرجين بالسنتيمتر
-      const TARGET_WIDTH = 1.5;         // حجم الموديل نسبةً لعرض الماركر
+      const TARGET_WIDTH = 1.5;         // الحجم الأساسي للموديل نسبةً لعرض الماركر
+      const SCALE_PRESETS = [1, 1.5, 2, 0.7]; // مقاسات زرار الحجم بالترتيب
       const ANIM_DURATION_MS = 600;     // سرعة فتح وقفل الضلف والأدراج
 
       // إعدادات نور الأباجورة (أصفر دافي)
       const LAMP_COLOR_HEX = '#ffae42';     // لون الإضاءة الدافية
       const LAMP_EMISSIVE_INTENSITY = 1.35; // شدة توهّج الشابوه نفسه
       const LAMP_LIGHT_INTENSITY = 2.8;     // شدة الضوء الساقط على السطح حولها
-      const LAMP_LIGHT_DISTANCE = TARGET_WIDTH * 1.6; // مدى انتشار النور
+      const LAMP_LIGHT_DISTANCE = TARGET_WIDTH * 1.6; // مدى انتشار النور عند 1x
       const LAMP_LIGHT_DECAY = 1.5;
       const LAMP_ANIM_MS = 280;             // سرعة إضاءة وإطفاء الأباجورة
+
+      // حل مؤقت اختياري لو حابب تشيل البقع فوراً من غير إعادة تصدير:
+      // سيبها فاضية '' لعرض خامة Rhino، أو اكتب مثلاً '#f5ead6' لشابوه أوف-وايت مطفي
+      const LAMP_SHADE_OVERRIDE_COLOR = '';
 
       // مدة بقاء الموديل ثابت لو الماركر اختفى مؤقتاً أثناء اللف (5000 = 5 ثوانٍ)
       const HOLD_HIGH_MS = 5000;
@@ -134,6 +143,7 @@
 
       const statusEl = document.getElementById('status');
       const stabilizeBtn = document.getElementById('stabilizeBtn');
+      const scaleBtn = document.getElementById('scaleBtn');
       const camBtn = document.getElementById('camBtn');
 
       const sceneEl = document.querySelector('a-scene');
@@ -162,6 +172,7 @@
       let lastFrameTime = performance.now();
       let lastCountdownSec = -1;
       let baseScale = 1;
+      let scaleIndex = 0;
 
       const loadedModels = {
         body: false,
@@ -173,6 +184,19 @@
         lamp_shade: false
       };
       const TOTAL_MODELS = Object.keys(loadedModels).length;
+
+      const warmLampColor = new THREE.Color(LAMP_COLOR_HEX);
+      if (typeof warmLampColor.convertSRGBToLinear === 'function') {
+        warmLampColor.convertSRGBToLinear();
+      }
+
+      const lampState = {
+        isOn: false,
+        current: 0,
+        rafId: null,
+        materials: [],
+        light: null
+      };
 
       function isWardrobeInteractive() {
         return isReady && isRigShown;
@@ -204,6 +228,23 @@
           statusEl.textContent = `ثابت مؤقتاً — متبقي ${sec} ث`;
         }
       }
+
+      // ===== زرار الحجم (Scale) =====
+      function applyCurrentScale() {
+        const mult = SCALE_PRESETS[scaleIndex];
+        scaleBtn.textContent = `الحجم: ${mult}x`;
+        if (!isReady) return;
+        const finalScale = baseScale * mult;
+        scaleWrapper.object3D.scale.set(finalScale, finalScale, finalScale);
+        if (lampState.light) {
+          lampState.light.distance = LAMP_LIGHT_DISTANCE * mult;
+        }
+      }
+
+      scaleBtn.addEventListener('click', () => {
+        scaleIndex = (scaleIndex + 1) % SCALE_PRESETS.length;
+        applyCurrentScale();
+      });
 
       // ===== زر التبديل بين الثبات العالي والمتابعة السريعة =====
       stabilizeBtn.addEventListener('click', () => {
@@ -433,29 +474,16 @@
 
         const widthRef = size.x > 0.0001 ? size.x : maxDim;
         baseScale = TARGET_WIDTH / widthRef;
-        scaleWrapper.object3D.scale.set(baseScale, baseScale, baseScale);
 
         parts.d1.openValue = DRAWER_OPEN_CM * unitFactor;
         parts.d2.openValue = DRAWER_OPEN_CM * unitFactor;
 
         isReady = true;
+        applyCurrentScale();
         updateStatus();
       }
 
       // ===== إعداد إضاءة وتوهّج الأباجورة (تشتغل وتطفي تدريجياً) =====
-      const warmLampColor = new THREE.Color(LAMP_COLOR_HEX);
-      if (typeof warmLampColor.convertSRGBToLinear === 'function') {
-        warmLampColor.convertSRGBToLinear();
-      }
-
-      const lampState = {
-        isOn: false,
-        current: 0,
-        rafId: null,
-        materials: [],
-        light: null
-      };
-
       function applyLampLevel(level) {
         lampState.materials.forEach((entry) => {
           if (entry.mode === 'emissive') {
@@ -489,6 +517,26 @@
           mats.forEach((mat) => {
             if (!mat || seenMats.has(mat)) return;
             seenMats.add(mat);
+
+            if (LAMP_SHADE_OVERRIDE_COLOR) {
+              if (mat.map) mat.map = null;
+              if (mat.normalMap) mat.normalMap = null;
+              if (mat.roughnessMap) mat.roughnessMap = null;
+              if (mat.metalnessMap) mat.metalnessMap = null;
+              if (mat.aoMap) mat.aoMap = null;
+              if (mat.emissiveMap) mat.emissiveMap = null;
+              if (mat.color && typeof mat.color.set === 'function') {
+                mat.color.set(LAMP_SHADE_OVERRIDE_COLOR);
+                if (typeof mat.color.convertSRGBToLinear === 'function') {
+                  mat.color.convertSRGBToLinear();
+                }
+              }
+              if (typeof mat.roughness === 'number') mat.roughness = 0.85;
+              if (typeof mat.metalness === 'number') mat.metalness = 0;
+            } else if (mat.map && !mat.emissiveMap && 'emissiveMap' in mat) {
+              mat.emissiveMap = mat.map;
+            }
+
             mat.side = THREE.DoubleSide;
             mat.needsUpdate = true;
 
@@ -519,7 +567,7 @@
           const pointLight = new THREE.PointLight(
             warmLampColor,
             0,
-            LAMP_LIGHT_DISTANCE,
+            LAMP_LIGHT_DISTANCE * SCALE_PRESETS[scaleIndex],
             LAMP_LIGHT_DECAY
           );
           pointLight.position.set(
