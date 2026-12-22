@@ -58,6 +58,29 @@
         opacity: 0.45;
         cursor: not-allowed;
       }
+      #scare-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 19998;
+        background: radial-gradient(circle, rgba(25, 0, 0, 0.35) 0%, rgba(0, 0, 0, 0.92) 100%);
+        opacity: 0;
+        pointer-events: none;
+        display: none;
+      }
+      #scare-img {
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        width: 96vw;
+        height: 92vh;
+        object-fit: contain;
+        z-index: 19999;
+        pointer-events: none;
+        display: none;
+        transform-origin: center center;
+        will-change: transform, opacity;
+        filter: drop-shadow(0 0 24px rgba(0, 0, 0, 0.85));
+      }
     </style>
   </head>
   <body>
@@ -69,19 +92,22 @@
       <button id="camBtn" class="ar-btn">تغيير الكاميرا</button>
     </div>
 
+    <div id="scare-backdrop"></div>
+    <img id="scare-img" alt="" />
+
     <a-scene
       embedded
       vr-mode-ui="enabled: false"
       renderer="antialias: true; colorManagement: true;"
       arjs="sourceType: webcam; debugUIEnabled: false;">
 
-      <!-- إضاءة متوازنة عشان الخامات تبان واضحة ونور الأباجورة يظهر عليها -->
-      <a-light type="ambient" color="#ffffff" intensity="0.95"></a-light>
-      <a-light type="directional" color="#ffffff" intensity="0.85" position="2 4 3"></a-light>
+      <!-- إضاءة متوازنة وناعمة عشان الأبيض ميلسعش والتفاصيل والضلال تبان -->
+      <a-light type="ambient" color="#ffffff" intensity="0.22"></a-light>
+      <a-entity light="type: hemisphere; color: #fffcf7; groundColor: #a89e94; intensity: 0.38;"></a-entity>
+      <a-light type="directional" color="#fff7ec" intensity="0.68" position="2.4 3.4 3.2"></a-light>
 
       <a-marker id="myMarker" type="pattern" url="IT.patt"></a-marker>
 
-      <!-- حاوية تتبع الماركر بنعومة، مع مهلة ثبات لو الماركر اختفى لحظة أثناء اللف -->
       <a-entity id="wardrobe-rig" visible="false">
         <a-entity id="wardrobe-scale">
           <a-entity id="wardrobe-inner">
@@ -112,39 +138,49 @@
     </a-scene>
 
     <script>
-      // ===== الإعدادات السريعة للتجربة والتعديل =====
-      const DOOR1_HINGE_SIDE = 'right'; // الضلفة اليمين
-      const DOOR1_ANGLE_DEG = 85;       // تفتح لبره يمين (لو عكست غيّر الإشارة)
+      // ===== إعدادات المقلب (من غير صوت) =====
+      const PRANK_IMAGE_SRC = 'scare.png'; // اسم ملف الصورة في الريبو (لو .jpg غيّرها هنا)
+      const PRANK_DRAWER_KEY = 'd1';       // الدرج اللي فوق ('d1' أو 'd2' لو طلع العكس)
+      const PRANK_TRIGGER_OPEN = 1;        // 1 = من أول فتحة، 2 = يتطمن في الأولى ويطلع في التانية
+      const PRANK_REPEATABLE = true;       // true = يتكرر كل ما تفتح الدرج تاني، false = مرة واحدة فقط
+      const PRANK_DELAY_MS = 220;          // تأخير صغير عشان الدرج يلحق يبدأ يفتح قدامه
+      const PRANK_FLY_MS = 300;            // سرعة نطة الصورة من الدرج لوشه (أقل = أسرع)
+      const PRANK_HOLD_MS = 1600;          // مدة بقاء الصورة وهي بتتهز على الشاشة
+      const PRANK_FADE_MS = 350;           // سرعة اختفاء الصورة بعدها
+      // =======================================
 
-      const DOOR2_HINGE_SIDE = 'left';  // الضلفة الشمال
-      const DOOR2_ANGLE_DEG = -85;      // تفتح لبره شمال (لو عكست غيّر الإشارة)
+      // ===== الإعدادات السريعة للموديل =====
+      const DOOR1_HINGE_SIDE = 'right';
+      const DOOR1_ANGLE_DEG = 85;
 
-      const DRAWER_OPEN_CM = 30;        // مسافة فتح الدرجين بالسنتيمتر
-      const TARGET_WIDTH = 1.5;         // الحجم الأساسي للموديل نسبةً لعرض الماركر
-      const SCALE_PRESETS = [1, 1.5, 2, 0.7]; // مقاسات زرار الحجم بالترتيب
-      const ANIM_DURATION_MS = 600;     // سرعة فتح وقفل الضلف والأدراج
+      const DOOR2_HINGE_SIDE = 'left';
+      const DOOR2_ANGLE_DEG = -85;
 
-      // إعدادات نور الأباجورة (أصفر دافي)
-      const LAMP_COLOR_HEX = '#ffae42';     // لون الإضاءة الدافية
-      const LAMP_EMISSIVE_INTENSITY = 1.35; // شدة توهّج الشابوه نفسه
-      const LAMP_LIGHT_INTENSITY = 2.8;     // شدة الضوء الساقط على السطح حولها
-      const LAMP_LIGHT_DISTANCE = TARGET_WIDTH * 1.6; // مدى انتشار النور عند 1x
+      const DRAWER_OPEN_CM = 30;
+      const TARGET_WIDTH = 1.5;
+      const SCALE_PRESETS = [1, 1.5, 2, 0.7];
+      const ANIM_DURATION_MS = 600;
+
+      const RENDERER_EXPOSURE = 0.90;
+      const SHADOW_OPACITY = 0.85;
+
+      const LAMP_COLOR_HEX = '#ffae42';
+      const LAMP_EMISSIVE_INTENSITY = 1.15;
+      const LAMP_LIGHT_INTENSITY = 2.2;
+      const LAMP_LIGHT_DISTANCE = TARGET_WIDTH * 1.6;
       const LAMP_LIGHT_DECAY = 1.5;
-      const LAMP_ANIM_MS = 280;             // سرعة إضاءة وإطفاء الأباجورة
+      const LAMP_ANIM_MS = 280;
 
-      // حل مؤقت اختياري لو حابب تشيل البقع فوراً من غير إعادة تصدير:
-      // سيبها فاضية '' لعرض خامة Rhino، أو اكتب مثلاً '#f5ead6' لشابوه أوف-وايت مطفي
-      const LAMP_SHADE_OVERRIDE_COLOR = '';
-
-      // مدة بقاء الموديل ثابت لو الماركر اختفى مؤقتاً أثناء اللف (5000 = 5 ثوانٍ)
       const HOLD_HIGH_MS = 5000;
       const HOLD_NORMAL_MS = 1500;
-      // =============================================
+      // ======================================
 
       const statusEl = document.getElementById('status');
       const stabilizeBtn = document.getElementById('stabilizeBtn');
       const scaleBtn = document.getElementById('scaleBtn');
       const camBtn = document.getElementById('camBtn');
+      const scareBackdrop = document.getElementById('scare-backdrop');
+      const scareImg = document.getElementById('scare-img');
 
       const sceneEl = document.querySelector('a-scene');
       const markerEl = document.getElementById('myMarker');
@@ -173,6 +209,17 @@
       let lastCountdownSec = -1;
       let baseScale = 1;
       let scaleIndex = 0;
+      let shadowMesh = null;
+
+      // تحميل صورة المقلب مسبقاً عشان تنط من غير تأخير
+      let scareImgReady = false;
+      let prankActive = false;
+      let prankHasPlayed = false;
+      let prankOpenCount = 0;
+
+      scareImg.addEventListener('load', () => { scareImgReady = true; });
+      scareImg.addEventListener('error', () => { scareImgReady = false; });
+      scareImg.src = PRANK_IMAGE_SRC;
 
       const loadedModels = {
         body: false,
@@ -184,6 +231,22 @@
         lamp_shade: false
       };
       const TOTAL_MODELS = Object.keys(loadedModels).length;
+
+      function applyRendererSettings() {
+        const r = sceneEl.renderer;
+        if (!r) return;
+        if (typeof THREE.ACESFilmicToneMapping !== 'undefined') {
+          r.toneMapping = THREE.ACESFilmicToneMapping;
+        }
+        r.toneMappingExposure = RENDERER_EXPOSURE;
+      }
+
+      if (sceneEl.hasLoaded) {
+        applyRendererSettings();
+      } else {
+        sceneEl.addEventListener('loaded', applyRendererSettings);
+        sceneEl.addEventListener('renderstart', applyRendererSettings);
+      }
 
       const warmLampColor = new THREE.Color(LAMP_COLOR_HEX);
       if (typeof warmLampColor.convertSRGBToLinear === 'function') {
@@ -229,7 +292,7 @@
         }
       }
 
-      // ===== زرار الحجم (Scale) =====
+      // ===== زرار الحجم =====
       function applyCurrentScale() {
         const mult = SCALE_PRESETS[scaleIndex];
         scaleBtn.textContent = `الحجم: ${mult}x`;
@@ -246,7 +309,7 @@
         applyCurrentScale();
       });
 
-      // ===== زر التبديل بين الثبات العالي والمتابعة السريعة =====
+      // ===== زر الثبات =====
       stabilizeBtn.addEventListener('click', () => {
         extraStable = !extraStable;
         stabilizeBtn.textContent = extraStable ? 'ثبات عالي: مفعّل' : 'ثبات عادي (أسرع)';
@@ -254,7 +317,7 @@
         updateStatus();
       });
 
-      // ===== حلقة التتبع المنعّم فوق الماركر + مهلة الاختفاء =====
+      // ===== حلقة التتبع المنعّم =====
       const targetPos = new THREE.Vector3();
       const targetQuat = new THREE.Quaternion();
       const targetScale = new THREE.Vector3();
@@ -322,7 +385,7 @@
 
       requestAnimationFrame(updateTracking);
 
-      // ===== ميزة تغيير الكاميرا بين كاميرات الموبايل =====
+      // ===== تغيير الكاميرا =====
       let videoDevices = [];
       let currentDeviceIndex = 0;
 
@@ -388,7 +451,7 @@
       camBtn.addEventListener('click', switchCamera);
       window.addEventListener('arjs-video-loaded', loadCameras);
 
-      // ===== حساب المصفوفة المحلية والحجم ومحاور المفصلات تلقائياً =====
+      // ===== الحسابات الهندسية =====
       function getRelativeMatrix(obj, ancestor) {
         const m = new THREE.Matrix4();
         let cur = obj;
@@ -412,6 +475,243 @@
           }
         });
         return box;
+      }
+
+      // ===== حركة خروج الصورة من الدرج إلى الشاشة =====
+      function getDrawerScreenCenter(drawerEl) {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const fallback = { x: vw * 0.5, y: vh * 0.5 };
+        const box = computeLocalBox(drawerEl.object3D);
+        const camera = sceneEl.camera;
+        if (box.isEmpty() || !camera) return fallback;
+
+        const center = new THREE.Vector3();
+        box.getCenter(center);
+
+        sceneEl.object3D.updateMatrixWorld(true);
+        drawerEl.object3D.updateMatrixWorld(true);
+        center.applyMatrix4(drawerEl.object3D.matrixWorld);
+        center.project(camera);
+
+        if (center.z < -1 || center.z > 1 || !Number.isFinite(center.x) || !Number.isFinite(center.y)) {
+          return fallback;
+        }
+
+        const rect = (sceneEl.canvas || document.body).getBoundingClientRect();
+        const sx = rect.left + (center.x * 0.5 + 0.5) * rect.width;
+        const sy = rect.top + (-center.y * 0.5 + 0.5) * rect.height;
+
+        return {
+          x: Math.min(Math.max(sx, 20), vw - 20),
+          y: Math.min(Math.max(sy, 20), vh - 20)
+        };
+      }
+
+      function runScareAnimation(drawerEl) {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const start = getDrawerScreenCenter(drawerEl);
+        const startDx = start.x - vw * 0.5;
+        const startDy = start.y - vh * 0.5;
+
+        scareBackdrop.style.display = 'block';
+        scareBackdrop.style.opacity = '0';
+        scareImg.style.display = 'block';
+        scareImg.style.opacity = '0';
+
+        const startTime = performance.now();
+        const totalMs = PRANK_FLY_MS + PRANK_HOLD_MS + PRANK_FADE_MS;
+
+        function frame(now) {
+          const elapsed = now - startTime;
+
+          if (elapsed < PRANK_FLY_MS) {
+            const p = elapsed / PRANK_FLY_MS;
+            const e = 1 - Math.pow(1 - p, 3);
+            const dx = startDx * (1 - e);
+            const dy = startDy * (1 - e);
+            const sc = 0.08 + (1.14 - 0.08) * e;
+            const wobble = p > 0.55 ? (Math.random() - 0.5) * 6 : 0;
+
+            scareImg.style.opacity = String(Math.min(1, p * 4));
+            scareImg.style.transform = `translate(-50%, -50%) translate(${dx}px, ${dy}px) rotate(${wobble}deg) scale(${sc})`;
+            scareBackdrop.style.opacity = String(0.85 * e);
+          } else if (elapsed < PRANK_FLY_MS + PRANK_HOLD_MS) {
+            const jx = (Math.random() - 0.5) * 26;
+            const jy = (Math.random() - 0.5) * 26;
+            const rot = (Math.random() - 0.5) * 7;
+            const sc = 1.12 + Math.sin(elapsed * 0.032) * 0.05;
+
+            scareImg.style.opacity = '1';
+            scareImg.style.transform = `translate(-50%, -50%) translate(${jx}px, ${jy}px) rotate(${rot}deg) scale(${sc})`;
+            scareBackdrop.style.opacity = '0.9';
+          } else if (elapsed < totalMs) {
+            const fp = (elapsed - PRANK_FLY_MS - PRANK_HOLD_MS) / PRANK_FADE_MS;
+            const sc = 1.12 + fp * 0.14;
+
+            scareImg.style.opacity = String(1 - fp);
+            scareImg.style.transform = `translate(-50%, -50%) scale(${sc})`;
+            scareBackdrop.style.opacity = String(0.9 * (1 - fp));
+          } else {
+            scareImg.style.display = 'none';
+            scareBackdrop.style.display = 'none';
+            scareImg.style.opacity = '0';
+            scareBackdrop.style.opacity = '0';
+            prankActive = false;
+            return;
+          }
+
+          requestAnimationFrame(frame);
+        }
+
+        requestAnimationFrame(frame);
+      }
+
+      function handlePrankOpen(drawerEl) {
+        if (prankActive) return;
+        if (!PRANK_REPEATABLE && prankHasPlayed) return;
+        if (!scareImgReady && !(scareImg.complete && scareImg.naturalWidth > 0)) return;
+
+        prankOpenCount++;
+        if (prankOpenCount < PRANK_TRIGGER_OPEN) return;
+
+        prankHasPlayed = true;
+        prankActive = true;
+        setTimeout(() => runScareAnimation(drawerEl), PRANK_DELAY_MS);
+      }
+
+      // ===== توليد ظل ناعم تحت الجسم والأرجل =====
+      function drawSoftEllipse(ctx, cx, cy, rx, ry, innerAlpha, midAlpha) {
+        if (rx <= 0 || ry <= 0) return;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(rx, ry);
+        const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+        grad.addColorStop(0, `rgba(0, 0, 0, ${innerAlpha})`);
+        grad.addColorStop(0.5, `rgba(0, 0, 0, ${midAlpha})`);
+        grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, 1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function createFloorShadow(box, size, center) {
+        if (shadowMesh) {
+          if (shadowMesh.parent) shadowMesh.parent.remove(shadowMesh);
+          if (shadowMesh.geometry) shadowMesh.geometry.dispose();
+          if (shadowMesh.material) {
+            if (shadowMesh.material.map) shadowMesh.material.map.dispose();
+            shadowMesh.material.dispose();
+          }
+          shadowMesh = null;
+        }
+
+        const padX = Math.max(size.x * 0.16, 0.05 * Math.max(size.x, size.z));
+        const padZ = Math.max(size.z * 0.24, 0.05 * Math.max(size.x, size.z));
+        const shadowW = size.x + padX * 2;
+        const shadowD = size.z + padZ * 2;
+
+        const canvas = document.createElement('canvas');
+        const canvasW = 512;
+        const canvasH = 256;
+        canvas.width = canvasW;
+        canvas.height = canvasH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        drawSoftEllipse(
+          ctx,
+          canvasW * 0.5,
+          canvasH * 0.5,
+          (size.x / shadowW) * canvasW * 0.58,
+          (size.z / shadowD) * canvasH * 0.62,
+          0.26,
+          0.11
+        );
+
+        drawSoftEllipse(
+          ctx,
+          canvasW * 0.5,
+          canvasH * 0.5,
+          (size.x / shadowW) * canvasW * 0.46,
+          (size.z / shadowD) * canvasH * 0.40,
+          0.14,
+          0.06
+        );
+
+        const legBandY = box.min.y + size.y * 0.06;
+        const quadrants = [
+          { match: (x, z) => x < center.x && z >= center.z, minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity, count: 0 },
+          { match: (x, z) => x >= center.x && z >= center.z, minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity, count: 0 },
+          { match: (x, z) => x < center.x && z < center.z, minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity, count: 0 },
+          { match: (x, z) => x >= center.x && z < center.z, minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity, count: 0 }
+        ];
+        const v = new THREE.Vector3();
+
+        bodyEl.object3D.traverse((obj) => {
+          if (obj.isMesh && obj.geometry && obj.geometry.attributes && obj.geometry.attributes.position) {
+            const posAttr = obj.geometry.attributes.position;
+            const relMat = getRelativeMatrix(obj, bodyEl.object3D);
+            for (let i = 0; i < posAttr.count; i++) {
+              v.fromBufferAttribute(posAttr, i).applyMatrix4(relMat);
+              if (v.y <= legBandY) {
+                for (let q = 0; q < quadrants.length; q++) {
+                  const quad = quadrants[q];
+                  if (quad.match(v.x, v.z)) {
+                    if (v.x < quad.minX) quad.minX = v.x;
+                    if (v.x > quad.maxX) quad.maxX = v.x;
+                    if (v.z < quad.minZ) quad.minZ = v.z;
+                    if (v.z > quad.maxZ) quad.maxZ = v.z;
+                    quad.count++;
+                    break;
+                  }
+                }
+              }
+            }
+          }
+        });
+
+        quadrants.forEach((quad) => {
+          if (quad.count === 0) return;
+          const footSpanX = quad.maxX - quad.minX;
+          const footSpanZ = quad.maxZ - quad.minZ;
+          if (Math.max(footSpanX, footSpanZ) > Math.min(size.x, size.z) * 0.45) return;
+
+          const wx = (quad.minX + quad.maxX) * 0.5 - center.x;
+          const wz = (quad.minZ + quad.maxZ) * 0.5 - center.z;
+          const footR = Math.max(footSpanX, footSpanZ, Math.min(size.x, size.z) * 0.09) * 1.3;
+
+          drawSoftEllipse(
+            ctx,
+            (wx / shadowW + 0.5) * canvasW,
+            (wz / shadowD + 0.5) * canvasH,
+            (footR / shadowW) * canvasW,
+            (footR / shadowD) * canvasH,
+            0.38,
+            0.16
+          );
+        });
+
+        const shadowTex = new THREE.CanvasTexture(canvas);
+        shadowTex.needsUpdate = true;
+
+        const shadowGeo = new THREE.PlaneGeometry(shadowW, shadowD);
+        const shadowMat = new THREE.MeshBasicMaterial({
+          map: shadowTex,
+          transparent: true,
+          depthWrite: false,
+          opacity: SHADOW_OPACITY,
+          side: THREE.DoubleSide
+        });
+
+        shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
+        shadowMesh.rotation.x = -Math.PI / 2;
+        shadowMesh.position.set(0, Math.max(size.y * 0.002, 0.0005), 0);
+        shadowMesh.renderOrder = -1;
+        scaleWrapper.object3D.add(shadowMesh);
       }
 
       function setupDoorPivot(doorEl, pivotEl, hingeSide) {
@@ -456,6 +756,7 @@
       }
 
       function setupGeometryAndScale() {
+        applyRendererSettings();
         const bodyMesh = bodyEl.getObject3D('mesh');
         if (!bodyMesh) return;
 
@@ -472,6 +773,8 @@
 
         innerWrapper.object3D.position.set(-center.x, -box.min.y, -center.z);
 
+        createFloorShadow(box, size, center);
+
         const widthRef = size.x > 0.0001 ? size.x : maxDim;
         baseScale = TARGET_WIDTH / widthRef;
 
@@ -483,7 +786,7 @@
         updateStatus();
       }
 
-      // ===== إعداد إضاءة وتوهّج الأباجورة (تشتغل وتطفي تدريجياً) =====
+      // ===== إضاءة وتوهّج الأباجورة =====
       function applyLampLevel(level) {
         lampState.materials.forEach((entry) => {
           if (entry.mode === 'emissive') {
@@ -518,22 +821,7 @@
             if (!mat || seenMats.has(mat)) return;
             seenMats.add(mat);
 
-            if (LAMP_SHADE_OVERRIDE_COLOR) {
-              if (mat.map) mat.map = null;
-              if (mat.normalMap) mat.normalMap = null;
-              if (mat.roughnessMap) mat.roughnessMap = null;
-              if (mat.metalnessMap) mat.metalnessMap = null;
-              if (mat.aoMap) mat.aoMap = null;
-              if (mat.emissiveMap) mat.emissiveMap = null;
-              if (mat.color && typeof mat.color.set === 'function') {
-                mat.color.set(LAMP_SHADE_OVERRIDE_COLOR);
-                if (typeof mat.color.convertSRGBToLinear === 'function') {
-                  mat.color.convertSRGBToLinear();
-                }
-              }
-              if (typeof mat.roughness === 'number') mat.roughness = 0.85;
-              if (typeof mat.metalness === 'number') mat.metalness = 0;
-            } else if (mat.map && !mat.emissiveMap && 'emissiveMap' in mat) {
+            if (mat.map && !mat.emissiveMap && 'emissiveMap' in mat) {
               mat.emissiveMap = mat.map;
             }
 
@@ -643,9 +931,13 @@
         }
       };
 
-      function togglePart(part) {
+      function togglePart(part, key) {
         if (part.rafId) cancelAnimationFrame(part.rafId);
         part.isOpen = !part.isOpen;
+
+        if (key === PRANK_DRAWER_KEY && part.isOpen) {
+          handlePrankOpen(part.el);
+        }
 
         const startVal = part.current;
         const targetVal = part.isOpen ? part.openValue : 0;
@@ -697,7 +989,7 @@
       markerEl.addEventListener('markerFound', () => updateStatus());
       markerEl.addEventListener('markerLost', () => updateStatus());
 
-      // ===== اللمس المباشر على الضلف والأدراج والأباجورة =====
+      // ===== اللمس المباشر =====
       const raycaster = new THREE.Raycaster();
       const pointer = new THREE.Vector2();
       let downX = 0;
@@ -761,7 +1053,7 @@
           } else if (hit.type === 'part') {
             if (hit.key === 'door1' && !doorPivotsReady.door1) return;
             if (hit.key === 'door2' && !doorPivotsReady.door2) return;
-            togglePart(hit.part);
+            togglePart(hit.part, hit.key);
           }
         }
       });
