@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="ar">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, user-scalable=no, minimum-scale=1.0, maximum-scale=1.0" />
+    <title>Wardrobe AR Test</title>
+    <script src="https://aframe.io/releases/1.3.0/aframe.min.js"></script>
+    <script src="https://raw.githack.com/AR-js-org/AR.js/master/aframe/build/aframe-ar.js"></script>
+    <style>
+      body { margin: 0; overflow: hidden; }
+      #status {
+        position: fixed;
+        top: 12px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 9999;
+        background: rgba(0, 0, 0, 0.65);
+        color: #fff;
+        font-family: sans-serif;
+        font-size: 14px;
+        padding: 6px 14px;
+        border-radius: 20px;
+        pointer-events: none;
+        direction: rtl;
+        white-space: nowrap;
+      }
+      #controls {
+        position: fixed;
+        bottom: 20px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 9999;
+        display: flex;
+        gap: 10px;
+        direction: rtl;
+      }
+      .ar-btn {
+        background: rgba(0, 0, 0, 0.72);
+        color: #fff;
+        border: 1px solid rgba(255, 255, 255, 0.35);
+        border-radius: 24px;
+        padding: 10px 16px;
+        font-family: sans-serif;
+        font-size: 13px;
+        font-weight: bold;
+        cursor: pointer;
+        white-space: nowrap;
+        backdrop-filter: blur(4px);
+      }
+      .ar-btn.active {
+        background: #16a34a;
+        border-color: #4ade80;
+      }
+      .ar-btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="status">جاري تحميل الموديل...</div>
+
+    <div id="controls">
+      <button id="lockBtn" class="ar-btn" disabled>تثبيت الموديل</button>
+      <button id="camBtn" class="ar-btn">تغيير الكاميرا</button>
+    </div>
+
+    <a-scene
+      embedded
+      vr-mode-ui="enabled: false"
+      renderer="antialias: true; colorManagement: true;"
+      arjs="sourceType: webcam; debugUIEnabled: false;">
+
+      <!-- إضاءة ناعمة عشان الخامات تبان واضحة ومنورة -->
+      <a-light type="ambient" color="#ffffff" intensity="1.1"></a-light>
+      <a-light type="directional" color="#ffffff" intensity="0.9" position="2 4 3"></a-light>
+
+      <a-marker id="myMarker" type="pattern" url="IT.patt"></a-marker>
+
+      <!-- الموديل هنا عشان نقدر ننقله بين الماركر والثبات في المكان -->
+      <a-entity id="wardrobe-scale" visible="false">
+        <a-entity id="wardrobe-inner">
+          <a-entity id="body" gltf-model="body.glb"></a-entity>
+
+          <!-- محور دوران door1 (بيتظبط من إحداثيات Rhino تحت) -->
+          <a-entity id="door1-pivot">
+            <a-entity id="door1" gltf-model="door1.glb"></a-entity>
+          </a-entity>
+
+          <a-entity id="d1" gltf-model="d1.glb"></a-entity>
+          <a-entity id="d2" gltf-model="d2.glb"></a-entity>
+        </a-entity>
+      </a-entity>
+
+      <a-entity camera></a-entity>
+    </a-scene>
+
+    <script>
+      // ===== الإعدادات السريعة للتجربة والتعديل =====
+      const HINGE_RHINO_CM = { x: -33.7, y: 301.0, z: 16.3 }; // إحداثيات EvaluatePt لـ door1
+      const DOOR1_ANGLE_DEG = 85;    // لو الضلفة فتحت لجوه بدل لبره غيّرها إلى -85
+      const DRAWER_OPEN_CM = 30;     // مسافة فتح الدرجين بالسنتيمتر (لو فتحوا لورا خليها -30)
+      const TARGET_WIDTH = 1.5;      // حجم الدولاب نسبةً لعرض الماركر (كبره أو صغره من هنا)
+      const ANIM_DURATION_MS = 600;  // سرعة الحركة بالملي ثانية (600 = 0.6 ثانية)
+      // =============================================
+
+      const statusEl = document.getElementById('status');
+      const lockBtn = document.getElementById('lockBtn');
+      const camBtn = document.getElementById('camBtn');
+
+      const sceneEl = document.querySelector('a-scene');
+      const markerEl = document.getElementById('myMarker');
+      const scaleWrapper = document.getElementById('wardrobe-scale');
+      const innerWrapper = document.getElementById('wardrobe-inner');
+
+      const bodyEl = document.getElementById('body');
+      const door1PivotEl = document.getElementById('door1-pivot');
+      const door1El = document.getElementById('door1');
+      const d1El = document.getElementById('d1');
+      const d2El = document.getElementById('d2');
+
+      let unitFactor = 0.01;
+      let isReady = false;
+      let isLocked = false;
+      let baseScale = 1;
+      const loadedModels = { body: false, door1: false, d1: false, d2: false };
+
+      // ربط الموديل داخل الماركر مبدئياً عند البداية
+      markerEl.object3D.add(scaleWrapper.object3D);
+
+      function isWardrobeInteractive() {
+        return isReady && (isLocked || markerEl.object3D.visible);
+      }
+
+      function updateStatus() {
+        const doneCount = Object.values(loadedModels).filter(Boolean).length;
+        if (doneCount < 4) {
+          statusEl.textContent = `جاري تحميل الموديل (${doneCount}/4)...`;
+        } else if (isLocked) {
+          statusEl.textContent = 'الموديل مثبّت — المس الضلفة أو أي درج لفتحه';
+        } else if (!markerEl.object3D.visible) {
+          statusEl.textContent = 'وجّه الكاميرا على ماركر IT';
+        } else {
+          statusEl.textContent = 'المس الضلفة/الدرج أو اضغط «تثبيت الموديل»';
+        }
+
+        lockBtn.disabled = !(isReady && (markerEl.object3D.visible || isLocked));
+      }
+
+      // ===== ميزة تثبيت الموديل حتى لو الماركر اختفى =====
+      function toggleLock() {
+        if (!isReady) return;
+
+        if (!isLocked) {
+          // لازم الماركر يكون ظاهر عشان ناخد آخر مكان صح
+          if (!markerEl.object3D.visible) return;
+
+          // حساب المكان والدوران والحجم العالمي للموديل فوق الماركر
+          sceneEl.object3D.updateMatrixWorld(true);
+          const worldPos = new THREE.Vector3();
+          const worldQuat = new THREE.Quaternion();
+          const worldScale = new THREE.Vector3();
+          scaleWrapper.object3D.getWorldPosition(worldPos);
+          scaleWrapper.object3D.getWorldQuaternion(worldQuat);
+          scaleWrapper.object3D.getWorldScale(worldScale);
+
+          // نقل الموديل إلى المشهد الرئيسي بنفس مكانه بالظبط
+          sceneEl.object3D.add(scaleWrapper.object3D);
+          scaleWrapper.object3D.position.copy(worldPos);
+          scaleWrapper.object3D.quaternion.copy(worldQuat);
+          scaleWrapper.object3D.scale.copy(worldScale);
+          scaleWrapper.object3D.visible = true;
+
+          isLocked = true;
+          lockBtn.textContent = 'فك التثبيت';
+          lockBtn.classList.add('active');
+        } else {
+          // إرجاع الموديل داخل الماركر تاني عشان يتبعه
+          markerEl.object3D.add(scaleWrapper.object3D);
+          scaleWrapper.object3D.position.set(0, 0, 0);
+          scaleWrapper.object3D.quaternion.identity();
+          scaleWrapper.object3D.scale.set(baseScale, baseScale, baseScale);
+
+          isLocked = false;
+          lockBtn.textContent = 'تثبيت الموديل';
+          lockBtn.classList.remove('active');
+        }
+        updateStatus();
+      }
+
+      lockBtn.addEventListener('click', toggleLock);
+
+      // ===== ميزة تغيير الكاميرا بين كاميرات الموبايل =====
+      let videoDevices = [];
+      let currentDeviceIndex = 0;
+
+      async function loadCameras() {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+          camBtn.disabled = true;
+          return;
+        }
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          videoDevices = devices.filter((d) => d.kind === 'videoinput');
+          if (videoDevices.length <= 1) {
+            camBtn.disabled = true;
+            camBtn.textContent = 'كاميرا واحدة فقط';
+          } else {
+            camBtn.disabled = false;
+            const arVideo = document.querySelector('#arjs-video');
+            const activeTrack = arVideo && arVideo.srcObject
+              ? arVideo.srcObject.getVideoTracks()[0]
+              : null;
+            const activeId = activeTrack ? activeTrack.getSettings().deviceId : null;
+            const foundIdx = videoDevices.findIndex((d) => d.deviceId === activeId);
+            if (foundIdx >= 0) currentDeviceIndex = foundIdx;
+          }
+        } catch (err) {
+          console.warn('Could not enumerate cameras:', err);
+        }
+      }
+
+      async function switchCamera() {
+        await loadCameras();
+        if (videoDevices.length <= 1) return;
+
+        currentDeviceIndex = (currentDeviceIndex + 1) % videoDevices.length;
+        const targetDevice = videoDevices[currentDeviceIndex];
+        const arVideo = document.querySelector('#arjs-video');
+
+        if (!arVideo) return;
+
+        try {
+          if (arVideo.srcObject) {
+            arVideo.srcObject.getTracks().forEach((track) => track.stop());
+          }
+          const newStream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              deviceId: { exact: targetDevice.deviceId },
+              width: { ideal: 640 },
+              height: { ideal: 480 }
+            },
+            audio: false
+          });
+          arVideo.srcObject = newStream;
+          await arVideo.play();
+          statusEl.textContent = `تم التحويل إلى كاميرا ${currentDeviceIndex + 1}/${videoDevices.length}`;
+          setTimeout(updateStatus, 1800);
+        } catch (err) {
+          console.error('Failed to switch camera:', err);
+          statusEl.textContent = 'تعذر تغيير الكاميرا';
+          setTimeout(updateStatus, 1800);
+        }
+      }
+
+      camBtn.addEventListener('click', switchCamera);
+      window.addEventListener('arjs-video-loaded', loadCameras);
+
+      // ===== حساب المصفوفة المحلية والحجم =====
+      function getRelativeMatrix(obj, ancestor) {
+        const m = new THREE.Matrix4();
+        let cur = obj;
+        while (cur && cur !== ancestor) {
+          cur.updateMatrix();
+          m.premultiply(cur.matrix);
+          cur = cur.parent;
+        }
+        return m;
+      }
+
+      function computeLocalBox(root) {
+        const box = new THREE.Box3();
+        const tempBox = new THREE.Box3();
+        root.traverse((obj) => {
+          if (obj.isMesh && obj.geometry) {
+            if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+            const relMat = getRelativeMatrix(obj, root);
+            tempBox.copy(obj.geometry.boundingBox).applyMatrix4(relMat);
+            box.union(tempBox);
+          }
+        });
+        return box;
+      }
+
+      function setupGeometryAndScale() {
+        const bodyMesh = bodyEl.getObject3D('mesh');
+        if (!bodyMesh) return;
+
+        const box = computeLocalBox(bodyEl.object3D);
+        if (box.isEmpty()) return;
+
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        box.getSize(size);
+        box.getCenter(center);
+
+        // كشف تلقائي: بالمتر (~1.65) ولا بالسنتيمتر الخام (~165)
+        const maxDim = Math.max(size.x, size.y, size.z);
+        unitFactor = maxDim > 10 ? 1 : 0.01;
+
+        // تحويل إحداثيات المفصلة من Rhino (Z-up) إلى glTF (Y-up)
+        const px = HINGE_RHINO_CM.x * unitFactor;
+        const py = HINGE_RHINO_CM.z * unitFactor;
+        const pz = -HINGE_RHINO_CM.y * unitFactor;
+
+        door1PivotEl.object3D.position.set(px, py, pz);
+        door1El.object3D.position.set(-px, -py, -pz);
+
+        // توسيط أسفل الدولاب فوق (0,0,0) بتاعت الماركر
+        innerWrapper.object3D.position.set(-center.x, -box.min.y, -center.z);
+
+        // ضبط الحجم المناسب فوق الماركر
+        const widthRef = size.x > 0.0001 ? size.x : maxDim;
+        baseScale = TARGET_WIDTH / widthRef;
+        scaleWrapper.object3D.scale.set(baseScale, baseScale, baseScale);
+        scaleWrapper.setAttribute('visible', 'true');
+
+        parts.d1.openValue = DRAWER_OPEN_CM * unitFactor;
+        parts.d2.openValue = DRAWER_OPEN_CM * unitFactor;
+
+        isReady = true;
+        updateStatus();
+      }
+
+      // حالات الحركة لكل جزء
+      const parts = {
+        door1: {
+          el: door1El,
+          isOpen: false,
+          current: 0,
+          openValue: THREE.MathUtils.degToRad(DOOR1_ANGLE_DEG),
+          rafId: null,
+          apply: (val) => { door1PivotEl.object3D.rotation.y = val; }
+        },
+        d1: {
+          el: d1El,
+          isOpen: false,
+          current: 0,
+          openValue: DRAWER_OPEN_CM * unitFactor,
+          rafId: null,
+          apply: (val) => { d1El.object3D.position.z = val; }
+        },
+        d2: {
+          el: d2El,
+          isOpen: false,
+          current: 0,
+          openValue: DRAWER_OPEN_CM * unitFactor,
+          rafId: null,
+          apply: (val) => { d2El.object3D.position.z = val; }
+        }
+      };
+
+      function easeInOutQuad(t) {
+        return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      }
+
+      function togglePart(part) {
+        if (part.rafId) cancelAnimationFrame(part.rafId);
+        part.isOpen = !part.isOpen;
+
+        const startVal = part.current;
+        const targetVal = part.isOpen ? part.openValue : 0;
+        const startTime = performance.now();
+
+        function step(now) {
+          const progress = Math.min((now - startTime) / ANIM_DURATION_MS, 1);
+          const eased = easeInOutQuad(progress);
+          part.current = startVal + (targetVal - startVal) * eased;
+          part.apply(part.current);
+          if (progress < 1) {
+            part.rafId = requestAnimationFrame(step);
+          } else {
+            part.rafId = null;
+          }
+        }
+        part.rafId = requestAnimationFrame(step);
+      }
+
+      bodyEl.addEventListener('model-loaded', () => {
+        loadedModels.body = true;
+        setupGeometryAndScale();
+      });
+      door1El.addEventListener('model-loaded', () => { loadedModels.door1 = true; updateStatus(); });
+      d1El.addEventListener('model-loaded', () => { loadedModels.d1 = true; updateStatus(); });
+      d2El.addEventListener('model-loaded', () => { loadedModels.d2 = true; updateStatus(); });
+
+      [bodyEl, door1El, d1El, d2El].forEach((el) => {
+        el.addEventListener('model-error', () => {
+          statusEl.textContent = `مشكلة في تحميل ${el.getAttribute('gltf-model')}`;
+        });
+      });
+
+      markerEl.addEventListener('markerFound', updateStatus);
+      markerEl.addEventListener('markerLost', updateStatus);
+
+      // اللمس المباشر بـ Three.js Raycaster (أدق على الموبايل وفي الوضع الرأسي)
+      const raycaster = new THREE.Raycaster();
+      const pointer = new THREE.Vector2();
+      let downX = 0;
+      let downY = 0;
+
+      function findPartFromObject(obj) {
+        let cur = obj;
+        while (cur) {
+          if (cur === door1El.object3D) return parts.door1;
+          if (cur === d1El.object3D) return parts.d1;
+          if (cur === d2El.object3D) return parts.d2;
+          cur = cur.parent;
+        }
+        return null;
+      }
+
+      window.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('#controls')) return;
+        downX = e.clientX;
+        downY = e.clientY;
+      });
+
+      window.addEventListener('pointerup', (e) => {
+        if (e.target.closest('#controls')) return;
+        if (!isWardrobeInteractive()) return;
+        if (e.button && e.button !== 0) return;
+        if (Math.hypot(e.clientX - downX, e.clientY - downY) > 15) return;
+
+        const canvas = sceneEl.canvas;
+        const camera = sceneEl.camera;
+        if (!canvas || !camera) return;
+
+        const rect = canvas.getBoundingClientRect();
+        pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+        sceneEl.object3D.updateMatrixWorld(true);
+        if (camera.projectionMatrixInverse && typeof camera.projectionMatrixInverse.invert === 'function') {
+          camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+        }
+        raycaster.setFromCamera(pointer, camera);
+
+        const targets = [bodyEl.object3D, door1El.object3D, d1El.object3D, d2El.object3D];
+        const hits = raycaster.intersectObjects(targets, true);
+
+        if (hits.length > 0) {
+          const hitPart = findPartFromObject(hits[0].object);
+          if (hitPart) togglePart(hitPart);
+        }
+      });
+    </script>
+  </body>
+</html>
